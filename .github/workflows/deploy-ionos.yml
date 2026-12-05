@@ -91,12 +91,18 @@ jobs:
           USER: ${{ secrets.IONOS_SFTP_USER }}
           SITE_PASSWORD: ${{ secrets.SITE_PASSWORD }}
         run: |
-          probe="path-${{ github.run_id }}-${{ github.run_attempt }}.php"
-          echo '<?php echo __DIR__;' > "deploy-meta/$probe"
-          lftp --env-password -u "$USER" "sftp://$HOST" -e "set sftp:auto-confirm yes; put deploy-meta/$probe -o $REMOTE_DIR/$probe; bye"
-          # An earlier deploy may already protect the site, so send the credentials too.
-          dir=$(curl -fsS -u "$SITE_USER:$SITE_PASSWORD" "$SITE_URL/$probe" || true)
-          lftp --env-password -u "$USER" "sftp://$HOST" -e "set sftp:auto-confirm yes; rm -f $REMOTE_DIR/$probe; bye"
+          # The probe sits in its own folder whose .htaccess lifts the password, so it also works when
+          # the live site is still protected by an older password (e.g. right after SITE_PASSWORD changed).
+          probe=".probe-${{ github.run_id }}-${{ github.run_attempt }}"
+          mkdir -p "deploy-meta/$probe"
+          echo '<?php echo dirname(__DIR__);' > "deploy-meta/$probe/index.php"
+          echo 'Require all granted' > "deploy-meta/$probe/.htaccess"
+          lftp --env-password -u "$USER" "sftp://$HOST" -e "set sftp:auto-confirm yes;
+            mkdir -p $REMOTE_DIR/$probe;
+            put deploy-meta/$probe/index.php -o $REMOTE_DIR/$probe/index.php;
+            put deploy-meta/$probe/.htaccess -o $REMOTE_DIR/$probe/.htaccess; bye"
+          dir=$(curl -fsS "$SITE_URL/$probe/index.php" || curl -fsS -u "$SITE_USER:$SITE_PASSWORD" "$SITE_URL/$probe/index.php" || true)
+          lftp --env-password -u "$USER" "sftp://$HOST" -e "set sftp:auto-confirm yes; rm -r $REMOTE_DIR/$probe; bye" || true
           case "$dir" in
             /*) echo "SITE_DIR=$dir" >> "$GITHUB_ENV" ;;
             *) echo "::error::Could not determine the server path (got: $dir)"; exit 1 ;;
